@@ -1,0 +1,592 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Погода в точке</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600&family=Unbounded:wght@300;500&subset=cyrillic,latin-ext&display=swap">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+[hidden]{display:none!important}
+/* Layout: одна колонка — пульт (место · дата · час) → карта → карточки погоды → почасовой график */
+:root{
+  --bg:#f6f8fa; --surface:#ffffff; --ink:#16202a; --muted:#66727f; --line:#dfe5ea;
+  --accent:#2f7fd1; --accent-soft:#e6f0fa; --b:#e0803a; --b-soft:#fcefe4;
+  --font-body:"Golos Text",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --font-display:"Unbounded","Golos Text",system-ui,sans-serif;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#11161c; --surface:#19212a; --ink:#e7edf3; --muted:#93a0ad; --line:#2a3540;
+  --accent:#6aaef0; --accent-soft:#1d3247; --b:#f0a46a; --b-soft:#3a2a1d; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#11161c; --surface:#19212a; --ink:#e7edf3; --muted:#93a0ad; --line:#2a3540;
+  --accent:#6aaef0; --accent-soft:#1d3247; --b:#f0a46a; --b-soft:#3a2a1d; color-scheme:dark}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 var(--font-body);
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:24px 48px}
+.wrap{max-width:980px;margin:0 auto;display:flex;flex-direction:column;gap:20px}
+header{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{font:300 28px/1.1 var(--font-display);margin:0;letter-spacing:-.01em;text-wrap:balance}
+.sub{color:var(--muted);font-size:13px}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:14px}
+.row{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end}
+.field{display:flex;flex-direction:column;gap:5px;min-width:0}
+.field.grow{flex:1 1 260px}
+label,.lbl{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+input,select,button{font:inherit;color:inherit}
+input[type=text],input[type=date],select{height:40px;border:1px solid var(--line);background:var(--bg);border-radius:9px;padding:0 12px;width:100%}
+input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button{cursor:pointer;border:1px solid var(--line);background:var(--surface);border-radius:9px;height:40px;padding:0 14px}
+button:hover{border-color:var(--accent)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.search{position:relative}
+.sugg{position:absolute;z-index:1000;left:0;right:0;top:44px;background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.12);overflow:hidden}
+.sugg button{display:block;width:100%;text-align:left;border:0;border-radius:0;height:auto;padding:9px 12px;background:none}
+.sugg button:hover,.sugg button:focus{background:var(--accent-soft)}
+.sugg small{color:var(--muted)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden;height:40px}
+.seg button{border:0;border-radius:0;height:100%;background:none;display:flex;align-items:center;gap:7px}
+.seg button[aria-pressed=true]{background:var(--accent-soft)}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--accent);flex:none}
+.dot.b{background:var(--b)}
+.chips{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.chip{height:30px;border-radius:15px;padding:0 6px 0 12px;display:inline-flex;align-items:center;gap:4px;font-size:13px}
+.chip .x{border:0;height:22px;width:22px;padding:0;border-radius:50%;background:none;color:var(--muted)}
+.chip .x:hover{background:var(--accent-soft)}
+.empty{color:var(--muted);font-size:13px}
+#map{height:280px;border-radius:12px;border:1px solid var(--line);z-index:0}
+.hint{font-size:12px;color:var(--muted)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;align-items:start}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:18px;display:flex;flex-direction:column;gap:14px;min-width:0}
+.card.b{border-top:3px solid var(--b)} .card.a.cmp{border-top:3px solid var(--accent)}
+.place{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.place h2{font:500 18px/1.25 var(--font-body);margin:0}
+.place .meta{color:var(--muted);font-size:13px}
+.star{height:34px;width:34px;padding:0;font-size:17px;flex:none}
+.star[aria-pressed=true]{color:#d9a400;border-color:#d9a400}
+.now{display:flex;align-items:center;gap:16px}
+.now svg{width:64px;height:64px;flex:none}
+.temp{font:300 52px/1 var(--font-display);font-variant-numeric:tabular-nums;letter-spacing:-.03em}
+.desc{color:var(--muted)}
+.facts{display:grid;grid-template-columns:repeat(2,1fr);gap:1px;background:var(--line);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.fact{background:var(--surface);padding:10px 12px;display:flex;flex-direction:column;gap:2px;min-width:0}
+.fact b{font-weight:500;font-size:17px;font-variant-numeric:tabular-nums;display:flex;align-items:center;gap:6px}
+.fact small{color:var(--muted);font-size:12px}
+.arrow{display:inline-block;width:14px;height:14px}
+.uv{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;font-weight:500}
+.state{padding:24px;text-align:center;color:var(--muted)}
+.err{color:#c0392b}
+.chartbox{overflow-x:auto}
+#chart{width:100%;min-width:560px;height:auto;display:block}
+#chart text{fill:var(--muted);font:11px var(--font-body)}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+footer{font-size:12px;color:var(--muted)}
+footer a{color:inherit}
+@media (prefers-reduced-motion:no-preference){.card{animation:in .25s ease-out both}@keyframes in{from{transform:translateY(4px)}to{transform:none}}}
+
+/* --- дополнения --- */
+[hidden]{display:none!important}
+header{align-items:flex-start}
+.titles{display:flex;flex-direction:column;gap:6px;min-width:0}
+.seg.lang{height:34px}
+.seg.lang button{padding:0 12px;font-size:13px;font-weight:500}
+.card>.meta{color:var(--muted);font-size:13px}
+.chip{border:1px solid var(--line);background:var(--surface)}
+.chipname{border:0;height:auto;padding:0;background:none}
+.chipname:hover{color:var(--accent);border:0}
+@media (max-width:560px){h1{font-size:23px}}
+
+.maprow{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.seg.small{height:30px}
+.seg.small button{padding:0 12px;font-size:13px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="titles">
+      <h1 data-i18n="title">Погода в точке</h1>
+      <span class="sub" data-i18n="subtitle"></span>
+    </div>
+    <div class="seg lang" id="lang" role="group" data-i18n-aria="langAria">
+      <button data-lang="ru" aria-pressed="true">RU</button>
+      <button data-lang="ro" aria-pressed="false">RO</button>
+      <button data-lang="en" aria-pressed="false">EN</button>
+    </div>
+  </header>
+
+  <section class="panel">
+    <div class="row">
+      <div class="seg" id="slotSeg" hidden>
+        <button id="slotA" aria-pressed="true"><span class="dot"></span>Место 1</button>
+        <button id="slotB" aria-pressed="false"><span class="dot b"></span>Место 2</button>
+      </div>
+      <div class="field grow search">
+        <label for="q" id="qLabel"></label>
+        <input type="text" id="q" autocomplete="off">
+        <div class="sugg" id="sugg" hidden></div>
+      </div>
+      <div class="field">
+        <label for="date" data-i18n="date"></label>
+        <input type="date" id="date">
+      </div>
+      <div class="field">
+        <label for="hour" data-i18n="time"></label>
+        <select id="hour"></select>
+      </div>
+      <button id="cmpBtn" aria-pressed="false"></button>
+    </div>
+    <div class="chips" id="favs"></div>
+    <div id="map" role="application" data-i18n-aria="mapAria"></div>
+    <div class="maprow">
+      <div class="hint" id="mapHint"></div>
+      <div class="seg small" id="mapStyle" role="group" data-i18n-aria="mapStyleAria">
+        <button data-style="plain" data-i18n="mapPlain" aria-pressed="true"></button>
+        <button data-style="color" data-i18n="mapColor" aria-pressed="false"></button>
+      </div>
+    </div>
+  </section>
+
+  <div class="cards" id="cards"></div>
+
+  <section class="panel">
+    <div class="row" style="justify-content:space-between;align-items:center">
+      <span class="lbl" data-i18n="chartTitle"></span>
+      <div class="legend" id="legend"></div>
+    </div>
+    <div class="chartbox"><svg id="chart" viewBox="0 0 900 260" role="img" data-i18n-aria="chartAria"></svg></div>
+  </section>
+
+  <footer data-i18n-html="footer"></footer>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+(() => {
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const store = {
+  get(k, d){ try{ const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; }catch{ return d; } },
+  set(k, v){ try{ localStorage.setItem(k, JSON.stringify(v)); }catch{} }
+};
+const pad = n => String(n).padStart(2,'0');
+const iso = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate()+n); return x; };
+
+/* ---------- переводы: ru / ro / en ---------- */
+const LOCALES = {ru:'ru-RU', ro:'ro-RO', en:'en-GB'};
+const I18N = {
+  ru: {
+    title:'Погода в точке',
+    mapPlain:'Схема', mapColor:'Цветная', mapStyleAria:'Стиль карты',
+    subtitle:'Любое место · любая дата с 1940 года и до 10 дней вперёд · любой час',
+    place:'Место', placeN:'Место {n}', placePh:'Город, например: Кишинёв, Бухарест, Токио', placeSecondPh:'Найди второе место',
+    date:'Дата', time:'Время',
+    compare:'Сравнить два места', compareOn:'Сравнение включено',
+    favs:'Избранное', favsEmpty:'Нажми ☆ на карточке, чтобы сохранить место.',
+    favAdd:'Добавить в избранное', favDel:'Убрать из избранного', favLabel:'Избранное', remove:'Удалить',
+    mapHint:'Нажми на карту, чтобы выбрать любую точку.',
+    mapHintCmp:'Сначала выбери «Место 1» или «Место 2», потом нажми на карту.',
+    mapFail:'Карта не загрузилась. Пользуйся поиском по названию.',
+    mapAria:'Карта: нажми, чтобы выбрать место',
+    pickSecond:'Выбери второе место: найди его в поиске или нажми на карту.',
+    loading:'Загружаю погоду…', noHour:'На этот час данных пока нет. Попробуй другую дату.',
+    feels:'Ощущается как', minmax:'Мин / макс за день', wind:'Ветер', gusts:'Порывы', upTo:'до',
+    humidity:'Влажность', uv:'УФ‑индекс (макс. за день)', sunrise:'Восход', sunset:'Закат', ms:'м/с',
+    tagForecast:'прогноз', tagToday:'сегодня', tagArchive:'архив',
+    chartTitle:'Температура по часам · нажми на час, чтобы выбрать его',
+    chartEmpty:'Здесь появится график', chartNone:'Нет данных', chartAria:'Почасовой график температуры',
+    noResults:'Ничего не нашлось. Попробуй другое название или нажми на карту.',
+    searchDown:'Поиск недоступен: нет связи.',
+    netErr:'Нет связи с сервисом погоды. Проверь интернет.',
+    footer:'Данные: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open‑Meteo</a> (погодные модели и архив ERA5), карта © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>, © Esri. Для старых дат УФ‑индекс недоступен.',
+    uvNone:'нет данных', uvLvl:['низкий','умеренный','высокий','очень высокий','экстремальный'],
+    dirs:['С','СВ','В','ЮВ','Ю','ЮЗ','З','СЗ'], langAria:'Язык',
+    wmo:{0:'Ясно',1:'Преимущественно ясно',2:'Переменная облачность',3:'Пасмурно',45:'Туман',48:'Туман с изморозью',51:'Слабая морось',53:'Морось',55:'Сильная морось',56:'Ледяная морось',57:'Сильная ледяная морось',61:'Небольшой дождь',63:'Дождь',65:'Сильный дождь',66:'Ледяной дождь',67:'Сильный ледяной дождь',71:'Небольшой снег',73:'Снег',75:'Сильный снег',77:'Снежные зёрна',80:'Небольшой ливень',81:'Ливень',82:'Сильный ливень',85:'Снегопад',86:'Сильный снегопад',95:'Гроза',96:'Гроза с градом',99:'Сильная гроза с градом'}
+  },
+  ro: {
+    title:'Vremea în punct',
+    mapPlain:'Simplă', mapColor:'Colorată', mapStyleAria:'Stilul hărții',
+    subtitle:'Orice loc · orice dată din 1940 până la 10 zile înainte · orice oră',
+    place:'Loc', placeN:'Locul {n}', placePh:'Oraș, de exemplu: Chișinău, București, Tokyo', placeSecondPh:'Caută al doilea loc',
+    date:'Data', time:'Ora',
+    compare:'Compară două locuri', compareOn:'Comparație activată',
+    favs:'Favorite', favsEmpty:'Apasă ☆ pe card pentru a salva locul.',
+    favAdd:'Adaugă la favorite', favDel:'Șterge din favorite', favLabel:'Favorite', remove:'Șterge',
+    mapHint:'Apasă pe hartă pentru a alege orice punct.',
+    mapHintCmp:'Alege mai întâi «Locul 1» sau «Locul 2», apoi apasă pe hartă.',
+    mapFail:'Harta nu s-a încărcat. Folosește căutarea după nume.',
+    mapAria:'Hartă: apasă pentru a alege un loc',
+    pickSecond:'Alege al doilea loc: caută-l sau apasă pe hartă.',
+    loading:'Se încarcă vremea…', noHour:'Nu există încă date pentru această oră. Încearcă altă dată.',
+    feels:'Se simte ca', minmax:'Min / max pe zi', wind:'Vânt', gusts:'Rafale', upTo:'până la',
+    humidity:'Umiditate', uv:'Indice UV (max. pe zi)', sunrise:'Răsărit', sunset:'Apus', ms:'m/s',
+    tagForecast:'prognoză', tagToday:'azi', tagArchive:'arhivă',
+    chartTitle:'Temperatura pe ore · apasă pe o oră pentru a o alege',
+    chartEmpty:'Aici va apărea graficul', chartNone:'Fără date', chartAria:'Grafic orar al temperaturii',
+    noResults:'Nu s-a găsit nimic. Încearcă alt nume sau apasă pe hartă.',
+    searchDown:'Căutare indisponibilă: fără conexiune.',
+    netErr:'Nu există conexiune la serviciul meteo. Verifică internetul.',
+    footer:'Date: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open‑Meteo</a> (modele meteo și arhiva ERA5), hartă © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>, © Esri. Pentru date vechi indicele UV nu este disponibil.',
+    uvNone:'fără date', uvLvl:['scăzut','moderat','ridicat','foarte ridicat','extrem'],
+    dirs:['N','NE','E','SE','S','SV','V','NV'], langAria:'Limba',
+    wmo:{0:'Senin',1:'Predominant senin',2:'Parțial noros',3:'Noros',45:'Ceață',48:'Ceață cu chiciură',51:'Burniță slabă',53:'Burniță',55:'Burniță puternică',56:'Burniță înghețată',57:'Burniță înghețată puternică',61:'Ploaie slabă',63:'Ploaie',65:'Ploaie puternică',66:'Ploaie înghețată',67:'Ploaie înghețată puternică',71:'Ninsoare slabă',73:'Ninsoare',75:'Ninsoare puternică',77:'Fulgi de zăpadă',80:'Averse slabe',81:'Averse',82:'Averse puternice',85:'Ninsoare în averse',86:'Ninsoare în averse puternică',95:'Furtună',96:'Furtună cu grindină',99:'Furtună puternică cu grindină'}
+  },
+  en: {
+    title:'Weather at a point',
+    mapPlain:'Plain', mapColor:'Colorful', mapStyleAria:'Map style',
+    subtitle:'Any place · any date from 1940 up to 10 days ahead · any hour',
+    place:'Place', placeN:'Place {n}', placePh:'City, e.g. Chișinău, Bucharest, Tokyo', placeSecondPh:'Search for a second place',
+    date:'Date', time:'Time',
+    compare:'Compare two places', compareOn:'Comparison on',
+    favs:'Favorites', favsEmpty:'Press ☆ on a card to save the place.',
+    favAdd:'Add to favorites', favDel:'Remove from favorites', favLabel:'Favorite', remove:'Remove',
+    mapHint:'Click the map to pick any point.',
+    mapHintCmp:'First choose “Place 1” or “Place 2”, then click the map.',
+    mapFail:'The map did not load. Use the search by name.',
+    mapAria:'Map: click to choose a place',
+    pickSecond:'Choose a second place: search for it or click the map.',
+    loading:'Loading weather…', noHour:'No data for this hour yet. Try another date.',
+    feels:'Feels like', minmax:'Min / max for the day', wind:'Wind', gusts:'Gusts', upTo:'up to',
+    humidity:'Humidity', uv:'UV index (daily max)', sunrise:'Sunrise', sunset:'Sunset', ms:'m/s',
+    tagForecast:'forecast', tagToday:'today', tagArchive:'archive',
+    chartTitle:'Temperature by hour · click an hour to select it',
+    chartEmpty:'The chart will appear here', chartNone:'No data', chartAria:'Hourly temperature chart',
+    noResults:'Nothing found. Try another name or click the map.',
+    searchDown:'Search unavailable: no connection.',
+    netErr:'Cannot reach the weather service. Check your internet.',
+    footer:'Data: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open‑Meteo</a> (weather models and ERA5 archive), map © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>, © Esri. UV index is not available for old dates.',
+    uvNone:'no data', uvLvl:['low','moderate','high','very high','extreme'],
+    dirs:['N','NE','E','SE','S','SW','W','NW'], langAria:'Language',
+    wmo:{0:'Clear',1:'Mostly clear',2:'Partly cloudy',3:'Overcast',45:'Fog',48:'Freezing fog',51:'Light drizzle',53:'Drizzle',55:'Heavy drizzle',56:'Freezing drizzle',57:'Heavy freezing drizzle',61:'Light rain',63:'Rain',65:'Heavy rain',66:'Freezing rain',67:'Heavy freezing rain',71:'Light snow',73:'Snow',75:'Heavy snow',77:'Snow grains',80:'Light showers',81:'Showers',82:'Heavy showers',85:'Snow showers',86:'Heavy snow showers',95:'Thunderstorm',96:'Thunderstorm with hail',99:'Severe thunderstorm with hail'}
+  }
+};
+let lang = store.get('wp.lang', null);
+if(!I18N[lang]){ const nav = (navigator.language||'ru').slice(0,2).toLowerCase(); lang = I18N[nav] ? nav : 'ru'; }
+const T = () => I18N[lang];
+const t = (k, v) => { let s = T()[k] ?? I18N.ru[k] ?? k; if(v) for(const x in v) s = s.replace('{'+x+'}', v[x]); return s; };
+
+const today = new Date(); today.setHours(0,0,0,0);
+const MIN_DATE = '1940-01-01', MAX_DATE = iso(addDays(today, 10));
+
+const DEFAULT_PLACE = {name:'Chișinău', country:'Moldova', lat:47.0105, lon:28.8638};
+const state = {
+  places: [store.get('wp.placeA', DEFAULT_PLACE), store.get('wp.placeB', null)],
+  slot: 0,
+  compare: false,
+  date: iso(today),
+  hour: new Date().getHours(),
+  data: [null, null],
+  favs: store.get('wp.favs', [])
+};
+
+/* ---------- погода: коды WMO ---------- */
+function kind(c){
+  if(c===0||c===1) return 'clear'; if(c===2) return 'partly'; if(c===3) return 'cloud';
+  if(c===45||c===48) return 'fog'; if(c>=95) return 'storm';
+  if((c>=71&&c<=77)||c===85||c===86) return 'snow'; return 'rain';
+}
+function icon(c, day){
+  const k = kind(c), sun = 'var(--b)', cl = 'var(--muted)', drop = 'var(--accent)';
+  const sunG = `<circle cx="24" cy="24" r="9" fill="${sun}"/>` + [...Array(8)].map((_,i)=>{const a=i*Math.PI/4;return `<line x1="${24+Math.cos(a)*13}" y1="${24+Math.sin(a)*13}" x2="${24+Math.cos(a)*17}" y2="${24+Math.sin(a)*17}" stroke="${sun}" stroke-width="2.5" stroke-linecap="round"/>`}).join('');
+  const moonG = `<path d="M30 10a14 14 0 1 0 10 22 11 11 0 0 1-10-22z" fill="${cl}" opacity=".8"/>`;
+  const cloud = (x=0,y=0,o=1)=>`<path transform="translate(${x} ${y})" d="M18 46h26a10 10 0 0 0 0-20 14 14 0 0 0-27 3A9 9 0 0 0 18 46z" fill="var(--surface)" stroke="${cl}" stroke-width="2.5" opacity="${o}"/>`;
+  let g='';
+  if(k==='clear') g = day ? sunG : moonG;
+  else if(k==='partly') g = (day ? `<g transform="translate(-4 -6)">${sunG}</g>` : `<g transform="translate(-4 -6)">${moonG}</g>`) + cloud(4,6);
+  else if(k==='cloud') g = cloud(-6,-6,.6) + cloud(2,4);
+  else if(k==='fog') g = [20,28,36,44].map((y,i)=>`<line x1="${10+i%2*4}" y1="${y}" x2="${54-i%2*4}" y2="${y}" stroke="${cl}" stroke-width="2.5" stroke-linecap="round"/>`).join('');
+  else if(k==='rain') g = cloud(0,-6) + [22,32,42].map(x=>`<line x1="${x}" y1="46" x2="${x-4}" y2="56" stroke="${drop}" stroke-width="2.5" stroke-linecap="round"/>`).join('');
+  else if(k==='snow') g = cloud(0,-6) + [22,32,42].map((x,i)=>`<circle cx="${x}" cy="${50+i%2*5}" r="2.6" fill="${drop}"/>`).join('');
+  else g = cloud(0,-6) + `<path d="M34 42l-7 10h6l-4 9 10-13h-6l4-6z" fill="${sun}"/>`;
+  return `<svg viewBox="0 0 64 64" aria-hidden="true">${g}</svg>`;
+}
+const dirName = d => T().dirs[Math.round(d/45)%8];
+function uvBadge(v){
+  if(v==null) return `<span class="desc">${esc(t('uvNone'))}</span>`;
+  const i = v<3?0:v<6?1:v<8?2:v<11?3:4;
+  const [bg,fg] = [['#d9f2e0','#1e6b3a'],['#fbf1c7','#7a5b00'],['#fde0c8','#9a4a10'],['#fbd3d3','#9b1c1c'],['#ead6f5','#5b2483']][i];
+  return `${v.toFixed(1)} <span class="uv" style="background:${bg};color:${fg}">${esc(T().uvLvl[i])}</span>`;
+}
+
+/* ---------- загрузка данных ---------- */
+const HOURLY = 'temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m,weather_code,precipitation';
+const cache = new Map();
+async function loadWeather(p, date){
+  const key = `${p.lat.toFixed(3)},${p.lon.toFixed(3)},${date}`;
+  if(cache.has(key)) return cache.get(key);
+  const archive = date < iso(addDays(today, -60));
+  const base = archive ? 'https://archive-api.open-meteo.com/v1/archive' : 'https://api.open-meteo.com/v1/forecast';
+  const daily = archive ? 'sunrise,sunset,temperature_2m_max,temperature_2m_min' : 'sunrise,sunset,uv_index_max,temperature_2m_max,temperature_2m_min';
+  const url = `${base}?latitude=${p.lat}&longitude=${p.lon}&start_date=${date}&end_date=${date}&hourly=${HOURLY}&daily=${daily}&timezone=auto&wind_speed_unit=ms`;
+  const r = await fetch(url);
+  const j = await r.json();
+  if(!r.ok || j.error) throw new Error(j.reason || 'API');
+  const res = {...j, archive};
+  cache.set(key, res);
+  return res;
+}
+
+/* ---------- отрисовка ---------- */
+const hm = s => s ? s.slice(11,16) : '—';
+function placeLabel(p){ return p ? [p.name, p.admin, p.country].filter(Boolean).filter((v,i,a)=>a.indexOf(v)===i).join(', ') : ''; }
+function isFav(p){ return p && state.favs.some(f => Math.abs(f.lat-p.lat)<1e-3 && Math.abs(f.lon-p.lon)<1e-3); }
+
+function renderCards(){
+  const box = $('cards'); box.innerHTML='';
+  const slots = state.compare ? [0,1] : [0];
+  for(const i of slots){
+    const p = state.places[i], d = state.data[i];
+    const el = document.createElement('article');
+    el.className = `card ${i? 'b':'a'} ${state.compare?'cmp':''}`;
+    if(!p){ el.innerHTML = `<div class="state">${esc(t('pickSecond'))}</div>`; box.append(el); continue; }
+    const head = `<div class="place"><div><h2>${esc(p.name)}</h2><div class="meta">${esc([p.admin,p.country].filter(Boolean).join(', ') || `${p.lat.toFixed(3)}, ${p.lon.toFixed(3)}`)}</div></div>
+      <button class="star" data-i="${i}" aria-pressed="${isFav(p)}" title="${esc(isFav(p)?t('favDel'):t('favAdd'))}" aria-label="${esc(t('favLabel'))}">${isFav(p)?'★':'☆'}</button></div>`;
+    if(d==='loading'){ el.innerHTML = head + `<div class="state">${esc(t('loading'))}</div>`; }
+    else if(d && d.error){ el.innerHTML = head + `<div class="state err">${esc(d.error)}</div>`; }
+    else if(d){
+      const h = state.hour, H = d.hourly, D = d.daily;
+      const code = H.weather_code[h];
+      const sr = D.sunrise[0], ss = D.sunset[0], tHour = H.time[h];
+      const isDay = sr && ss ? (tHour >= sr && tHour < ss) : (h>=7 && h<19);
+      const dt = new Date(state.date+'T00:00');
+      const when = dt.toLocaleDateString(LOCALES[lang],{weekday:'long',day:'numeric',month:'long',year:'numeric'}) + `, ${pad(h)}:00`;
+      const tag = state.date > iso(today) ? t('tagForecast') : state.date === iso(today) ? t('tagToday') : t('tagArchive');
+      const tt = H.temperature_2m[h];
+      if(tt==null){ el.innerHTML = head + `<div class="state">${esc(t('noHour'))}</div>`; box.append(el); continue; }
+      const wd = H.wind_direction_10m[h];
+      el.innerHTML = head + `
+        <div class="meta">${esc(when)} · ${esc(tag)}</div>
+        <div class="now">${icon(code,isDay)}<div><div class="temp">${Math.round(tt)}°</div><div class="desc">${esc(T().wmo[code]||'—')}</div></div></div>
+        <div class="facts">
+          <div class="fact"><small>${esc(t('feels'))}</small><b>${Math.round(H.apparent_temperature[h])}°</b></div>
+          <div class="fact"><small>${esc(t('minmax'))}</small><b>${Math.round(D.temperature_2m_min[0])}° / ${Math.round(D.temperature_2m_max[0])}°</b></div>
+          <div class="fact"><small>${esc(t('wind'))}</small><b><svg class="arrow" viewBox="0 0 14 14" style="transform:rotate(${wd+180}deg)" aria-hidden="true"><path d="M7 1l4 11-4-3-4 3z" fill="currentColor"/></svg>${H.wind_speed_10m[h].toFixed(1)} ${esc(t('ms'))} ${esc(dirName(wd))}</b></div>
+          <div class="fact"><small>${esc(t('gusts'))}</small><b>${esc(t('upTo'))} ${H.wind_gusts_10m[h].toFixed(1)} ${esc(t('ms'))}</b></div>
+          <div class="fact"><small>${esc(t('humidity'))}</small><b>${Math.round(H.relative_humidity_2m[h])}%</b></div>
+          <div class="fact"><small>${esc(t('uv'))}</small><b>${uvBadge(D.uv_index_max ? D.uv_index_max[0] : null)}</b></div>
+          <div class="fact"><small>${esc(t('sunrise'))}</small><b>${hm(sr)}</b></div>
+          <div class="fact"><small>${esc(t('sunset'))}</small><b>${hm(ss)}</b></div>
+        </div>`;
+    }
+    box.append(el);
+  }
+  box.querySelectorAll('.star').forEach(b => b.onclick = () => toggleFav(state.places[+b.dataset.i]));
+}
+
+function renderChart(){
+  const svg = $('chart'), W=900, Hh=260, L=40, R=16, T0=20, B=34;
+  const sets = (state.compare?[0,1]:[0]).map(i => ({i, d: state.data[i]})).filter(s => s.d && s.d.hourly);
+  $('legend').innerHTML = sets.map(s => `<span><span class="dot ${s.i?'b':''}"></span>${esc(state.places[s.i].name)}</span>`).join('');
+  if(!sets.length){ svg.innerHTML = `<text x="${W/2}" y="${Hh/2}" text-anchor="middle">${esc(t('chartEmpty'))}</text>`; return; }
+  const vals = sets.flatMap(s => s.d.hourly.temperature_2m).filter(v => v!=null);
+  if(!vals.length){ svg.innerHTML = `<text x="${W/2}" y="${Hh/2}" text-anchor="middle">${esc(t('chartNone'))}</text>`; return; }
+  let lo = Math.floor(Math.min(...vals)), hi = Math.ceil(Math.max(...vals));
+  const step = (hi-lo) > 20 ? 5 : (hi-lo) > 8 ? 2 : 1;
+  lo = Math.floor(lo/step)*step - step; hi = Math.ceil(hi/step)*step + step;
+  const x = h => L + h*(W-L-R)/23, y = v => T0 + (hi-v)*(Hh-T0-B)/(hi-lo);
+  let s = '';
+  for(let v=lo; v<=hi; v+=step){ s += `<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L-8}" y="${y(v)+4}" text-anchor="end">${v}°</text>`; }
+  for(let h=0; h<24; h+=3){ s += `<text x="${x(h)}" y="${Hh-12}" text-anchor="middle">${pad(h)}:00</text>`; }
+  s += `<line x1="${x(state.hour)}" x2="${x(state.hour)}" y1="${T0-6}" y2="${Hh-B}" stroke="var(--ink)" stroke-dasharray="3 4" opacity=".5"/>`;
+  for(const st of sets){
+    const col = st.i ? 'var(--b)' : 'var(--accent)', arr = st.d.hourly.temperature_2m;
+    const pts = arr.map((v,h)=> v==null?null:[x(h),y(v)]).filter(Boolean);
+    if(!st.i && sets.length===1 && pts.length) s += `<path d="M${pts[0][0]},${Hh-B} L${pts.map(p=>p.join(',')).join(' L')} L${pts[pts.length-1][0]},${Hh-B}Z" fill="var(--accent-soft)" opacity=".7"/>`;
+    s += `<polyline points="${pts.map(p=>p.join(',')).join(' ')}" fill="none" stroke="${col}" stroke-width="2.5" stroke-linejoin="round"/>`;
+    const v = arr[state.hour];
+    if(v!=null) s += `<circle cx="${x(state.hour)}" cy="${y(v)}" r="5" fill="${col}" stroke="var(--surface)" stroke-width="2"/><text x="${x(state.hour)+8}" y="${y(v)-8}" style="fill:var(--ink);font-weight:600">${Math.round(v)}°</text>`;
+  }
+  for(let h=0; h<24; h++) s += `<rect data-h="${h}" x="${x(h)-(W-L-R)/46}" y="${T0}" width="${(W-L-R)/23}" height="${Hh-T0-B}" fill="transparent" style="cursor:pointer"><title>${pad(h)}:00</title></rect>`;
+  svg.innerHTML = s;
+  svg.querySelectorAll('rect[data-h]').forEach(r => r.onclick = () => { state.hour = +r.dataset.h; $('hour').value = state.hour; renderCards(); renderChart(); });
+}
+
+function renderFavs(){
+  const box = $('favs'); box.innerHTML = `<span class="lbl">${esc(t('favs'))}</span>`;
+  if(!state.favs.length){ box.insertAdjacentHTML('beforeend',`<span class="empty">${esc(t('favsEmpty'))}</span>`); return; }
+  state.favs.forEach((f,idx) => {
+    const c = document.createElement('span'); c.className='chip';
+    const b = document.createElement('button'); b.className='chipname'; b.textContent = f.name;
+    b.onclick = () => setPlace(f);
+    const x = document.createElement('button'); x.className='x'; x.textContent='×'; x.setAttribute('aria-label', t('remove')+' '+f.name);
+    x.onclick = () => { state.favs.splice(idx,1); store.set('wp.favs', state.favs); renderFavs(); renderCards(); };
+    c.append(b,x); box.append(c);
+  });
+}
+function toggleFav(p){
+  if(!p) return;
+  if(isFav(p)) state.favs = state.favs.filter(f => !(Math.abs(f.lat-p.lat)<1e-3 && Math.abs(f.lon-p.lon)<1e-3));
+  else state.favs.push(p);
+  store.set('wp.favs', state.favs); renderFavs(); renderCards();
+}
+
+/* ---------- обновление ---------- */
+let reqId = 0;
+async function refresh(){
+  const id = ++reqId;
+  const slots = state.compare ? [0,1] : [0];
+  slots.forEach(i => { if(state.places[i]) state.data[i] = 'loading'; });
+  renderCards(); renderChart();
+  await Promise.all(slots.map(async i => {
+    const p = state.places[i]; if(!p) return;
+    try{ const d = await loadWeather(p, state.date); if(id===reqId) state.data[i] = d; }
+    catch(e){ if(id===reqId) state.data[i] = {error: (e && e.message && e.message!=='Failed to fetch' && e.message!=='API') ? e.message : t('netErr')}; }
+  }));
+  if(id===reqId){ renderCards(); renderChart(); }
+}
+function setPlace(p){
+  state.places[state.slot] = p;
+  store.set(state.slot ? 'wp.placeB' : 'wp.placeA', p);
+  $('q').value = '';
+  $('q').placeholder = placeLabel(p);
+  updateMarkers(true);
+  refresh();
+}
+
+/* ---------- поиск ---------- */
+let tmr, sAbort;
+$('q').addEventListener('input', () => {
+  clearTimeout(tmr);
+  const q = $('q').value.trim();
+  if(q.length < 2){ $('sugg').hidden = true; return; }
+  tmr = setTimeout(async () => {
+    sAbort?.abort(); sAbort = new AbortController();
+    try{
+      const r = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=6&language=${lang}&format=json`, {signal:sAbort.signal});
+      const j = await r.json();
+      const box = $('sugg'); box.innerHTML='';
+      if(!j.results || !j.results.length){ box.innerHTML = `<div class="state" style="padding:12px">${esc(t('noResults'))}</div>`; box.hidden=false; return; }
+      j.results.forEach(res => {
+        const p = {name:res.name, admin:res.admin1, country:res.country, lat:res.latitude, lon:res.longitude};
+        const b = document.createElement('button');
+        b.innerHTML = `${esc(res.name)} <small>${esc([res.admin1,res.country].filter(Boolean).join(', '))}</small>`;
+        b.onclick = () => { $('sugg').hidden = true; setPlace(p); };
+        box.append(b);
+      });
+      box.hidden = false;
+    }catch(e){ if(e.name!=='AbortError'){ $('sugg').innerHTML=`<div class="state err" style="padding:12px">${esc(t('searchDown'))}</div>`; $('sugg').hidden=false; } }
+  }, 300);
+});
+$('q').addEventListener('keydown', e => { if(e.key==='Escape') $('sugg').hidden = true; if(e.key==='Enter'){ const f = $('sugg').querySelector('button'); if(f) f.click(); }});
+document.addEventListener('click', e => { if(!e.target.closest('.search')) $('sugg').hidden = true; });
+
+/* ---------- дата, час, сравнение ---------- */
+const dateEl = $('date'); dateEl.min = MIN_DATE; dateEl.max = MAX_DATE; dateEl.value = state.date;
+dateEl.addEventListener('change', () => {
+  let v = dateEl.value; if(!v) return;
+  if(v < MIN_DATE) v = MIN_DATE; if(v > MAX_DATE) v = MAX_DATE;
+  dateEl.value = v; state.date = v; refresh();
+});
+const hourEl = $('hour');
+for(let h=0; h<24; h++){ const o = document.createElement('option'); o.value=h; o.textContent=`${pad(h)}:00`; hourEl.append(o); }
+hourEl.value = state.hour;
+hourEl.addEventListener('change', () => { state.hour = +hourEl.value; renderCards(); renderChart(); });
+
+function updateTexts(){
+  $('qLabel').textContent = state.compare ? t('placeN',{n:state.slot+1}) : t('place');
+  $('q').placeholder = state.places[state.slot] ? placeLabel(state.places[state.slot]) : (state.compare ? t('placeSecondPh') : t('placePh'));
+  $('cmpBtn').textContent = state.compare ? t('compareOn') : t('compare');
+  $('mapHint').textContent = state.compare ? t('mapHintCmp') : t('mapHint');
+  $('slotA').lastChild.textContent = t('placeN',{n:1});
+  $('slotB').lastChild.textContent = t('placeN',{n:2});
+}
+function setSlot(i){
+  state.slot = i;
+  $('slotA').setAttribute('aria-pressed', i===0); $('slotB').setAttribute('aria-pressed', i===1);
+  updateTexts();
+}
+$('slotA').onclick = () => setSlot(0);
+$('slotB').onclick = () => setSlot(1);
+$('cmpBtn').onclick = () => {
+  state.compare = !state.compare;
+  $('cmpBtn').setAttribute('aria-pressed', state.compare);
+  $('cmpBtn').classList.toggle('primary', state.compare);
+  $('slotSeg').hidden = !state.compare;
+  setSlot(state.compare && !state.places[1] ? 1 : 0);
+  updateMarkers(false);
+  refresh();
+};
+
+/* ---------- карта (плитки Esri: работают и при открытии файла с диска) ---------- */
+let map, tiles, markers = [null,null];
+let mapStyle = store.get('wp.mapstyle','plain') === 'color' ? 'color' : 'plain';
+const darkMq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+function isDark(){
+  const themeAttr = document.documentElement.getAttribute('data-theme');
+  return themeAttr ? themeAttr==='dark' : !!(darkMq && darkMq.matches);
+}
+const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
+function setTiles(){
+  if(!map) return;
+  if(tiles) map.removeLayer(tiles);
+  const attr = '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, Esri';
+  const mk = path => L.tileLayer(ESRI + path + '/MapServer/tile/{z}/{y}/{x}', {maxZoom:19, maxNativeZoom:16, attribution:attr});
+  const kindMap = isDark() ? 'Dark' : 'Light';
+  tiles = mapStyle==='color'
+    ? mk('World_Street_Map')
+    : L.layerGroup([mk(`Canvas/World_${kindMap}_Gray_Base`), mk(`Canvas/World_${kindMap}_Gray_Reference`)]);
+  tiles.addTo(map);
+}
+function updateMarkers(fly){
+  if(!map) return;
+  [0,1].forEach(i => {
+    const p = state.places[i], show = p && (i===0 || state.compare);
+    if(markers[i]){ map.removeLayer(markers[i]); markers[i]=null; }
+    if(show){
+      markers[i] = L.circleMarker([p.lat,p.lon], {radius:9, color:'#fff', weight:3, fillColor: i? '#e0803a':'#2f7fd1', fillOpacity:1}).addTo(map).bindTooltip(p.name);
+    }
+  });
+  const p = state.places[state.slot];
+  if(fly && p) map.flyTo([p.lat,p.lon], Math.max(map.getZoom(), 7), {duration:.6});
+  if(!fly && state.compare && state.places[0] && state.places[1]) map.fitBounds([[state.places[0].lat,state.places[0].lon],[state.places[1].lat,state.places[1].lon]], {padding:[40,40], maxZoom:8});
+}
+if(window.L){
+  const p = state.places[0];
+  map = L.map('map', {worldCopyJump:true}).setView([p.lat,p.lon], 6);
+  setTiles();
+  if(darkMq && darkMq.addEventListener) darkMq.addEventListener('change', setTiles);
+  map.on('click', async e => {
+    const lat = +e.latlng.lat.toFixed(4), lon = +(((e.latlng.lng+540)%360)-180).toFixed(4);
+    const p = {name:`${lat.toFixed(2)}°, ${lon.toFixed(2)}°`, lat, lon};
+    try{
+      const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&zoom=10&accept-language=${lang}`);
+      const j = await r.json();
+      const a = j.address || {};
+      const nm = a.city || a.town || a.village || a.hamlet || a.municipality || a.county || a.state;
+      if(nm){ p.name = nm; p.admin = a.state && a.state!==nm ? a.state : undefined; p.country = a.country; }
+    }catch{}
+    setPlace(p);
+  });
+  updateMarkers(false);
+}
+
+/* ---------- язык ---------- */
+function applyLang(){
+  document.documentElement.lang = lang;
+  document.title = t('title');
+  document.querySelectorAll('[data-i18n]').forEach(el => el.textContent = t(el.dataset.i18n));
+  document.querySelectorAll('[data-i18n-html]').forEach(el => el.innerHTML = t(el.dataset.i18nHtml));
+  document.querySelectorAll('[data-i18n-aria]').forEach(el => el.setAttribute('aria-label', t(el.dataset.i18nAria)));
+  document.querySelectorAll('#lang button').forEach(b => b.setAttribute('aria-pressed', b.dataset.lang===lang));
+  if(!map) $('map').innerHTML = `<div class="state">${esc(t('mapFail'))}</div>`;
+  updateTexts();
+  renderFavs(); renderCards(); renderChart();
+}
+function syncMapStyle(){ document.querySelectorAll('#mapStyle button').forEach(b => b.setAttribute('aria-pressed', b.dataset.style===mapStyle)); }
+document.querySelectorAll('#mapStyle button').forEach(b => b.onclick = () => { mapStyle = b.dataset.style; store.set('wp.mapstyle', mapStyle); syncMapStyle(); setTiles(); });
+syncMapStyle();
+document.querySelectorAll('#lang button').forEach(b => b.onclick = () => {
+  lang = b.dataset.lang; store.set('wp.lang', lang); $('sugg').hidden = true; applyLang();
+});
+
+applyLang();
+refresh();
+})();
+</script>
+</body>
+</html>
